@@ -4,9 +4,9 @@ const router = [
   {
     path: '',
     element: <Main />,
-    loader: async () => {
+    loader: () => {
       const STATUS_PATH = '/api/ping'
-      const status = await fetch(API_URL_BASE+STATUS_PATH)
+      fetch(API_URL_BASE+STATUS_PATH).then(() => console.log('STARTED'))
       return null
     }
   }
