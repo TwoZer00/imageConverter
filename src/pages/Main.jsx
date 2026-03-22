@@ -35,49 +35,44 @@ export default function Main () {
       if (item.fileconverted || item.error) {
         continue
       }
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 60000)
       const promise = new Promise((resolve, reject) => {
         const formData = new FormData()
         formData.append('image', item)
-        fetch(API_URL, { method: 'POST', body: formData }).then(async (res) => {
+        fetch(API_URL, { method: 'POST', body: formData, signal: controller.signal }).then(async (res) => {
           if (!res.ok) {
             item.error = (await res.json()).message
             throw new Error(item.error)
           }
           return res.blob()
         }).then((blob) => {
-          item.fileconverted = blob // save blob to item
+          item.fileconverted = blob
           item.downloable = true
           resolve(item)
         }).catch((error) => {
-          console.error(error.message)
-          reject(error.message)
-        })
+          item.error = error.name === 'AbortError' ? 'Request timed out' : (item.error || error.message || 'Network error')
+          console.error(item.error)
+          reject(item.error)
+        }).finally(() => clearTimeout(timeout))
       })
       promises.push(promise)
     }
-    // check if petition is taking more than 30 secs
     const timeOut = setTimeout(() => {
       setRequestState(requestStateEnum.stillLoading)
     }, 30000)
     Promise.allSettled(promises).then((values) => {
+      const hasErrors = values.some(v => v.status === 'rejected')
       if (!import.meta.env.VITE_ENV) {
-        logEvent(getAnalytics(), 'convert_image', {
-          convertedFiles: values.length,
+        logEvent(getAnalytics(), hasErrors ? 'convert_image_error' : 'convert_image', {
+          convertedFiles: values.filter(v => v.status === 'fulfilled').length,
           totalFiles: files.length
         })
       }
-    }).catch((error) => {
-      console.error(error)
-      setRequestState(requestStateEnum.error)
-      if (!import.meta.env.VITE_ENV) {
-        logEvent(getAnalytics(), 'convert_image_error', {
-          error: error.message
-        })
-      }
-      return error
     }).finally(() => {
       clearTimeout(timeOut)
       setCursor('auto')
+      setFiles([...temp])
       setRequestState(requestStateEnum.done)
       setTimeout(() => {
         setRequestState(requestStateEnum.none)
