@@ -1,458 +1,587 @@
-import { PropTypes } from 'prop-types'
-import { useEffect, useRef, useState } from 'react'
-import { Box, Stack, Button, CssBaseline, ThemeProvider, createTheme, Typography, IconButton, useTheme, alpha, LinearProgress, Chip, TextField, InputAdornment, Tooltip, Menu, MenuItem, ListItemIcon, ButtonGroup, Snackbar, Slide, Alert, Link } from '@mui/material'
-import Masonry from '@mui/lab/Masonry'
-import { ChecklistRtl, Clear, Close, CloudDoneOutlined, CloudOffOutlined, CloudSyncOutlined, Compare, Delete, Download, ErrorOutline, MoreVert, Rule, Upload } from '@mui/icons-material'
-import { getAnalytics, logEvent } from 'firebase/analytics'
-import { useCursor } from '../hooks/useCursor'
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
+import { Box, Stack, Button, CssBaseline, ThemeProvider, createTheme, Typography, IconButton, alpha, LinearProgress, Chip, Snackbar, Slide, Alert, Link, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
+import { Upload, DarkMode, LightMode, ImageOutlined } from '@mui/icons-material'
 import GoogleAds from '../components/GoogleAds'
-export const API_URL_BASE = 'https://image-converter-k56z.onrender.com'
-const API_URL = `${API_URL_BASE}/api/image/converter`
-const requestStateEnum = {
-  none: 0,
-  loading: 1,
-  done: 2,
-  error: 3,
-  stillLoading: 4
+import FileList from '../components/converter/FileList'
+import BottomBar from '../components/converter/BottomBar'
+import PreviewModal from '../components/converter/PreviewModal'
+import { track, LOSSLESS_FORMATS, getInputFiles, clearConversionState, isSameFile, isHeic, plural } from '../utils'
+import useLocalStorage from '../hooks/useLocalStorage'
+const API_URL = `${import.meta.env.VITE_API_URL}/api/image/converter`
+const requestStateEnum = { none: 0, loading: 1, done: 2, error: 3, stillLoading: 4 }
+const MAX_SERVER_BYTES = 2 * 1024 * 1024
+const MAX_DIM = 4096
+
+const parseHash = () => {
+  const params = new URLSearchParams(window.location.hash.slice(1))
+  return {
+    format: params.get('format') || null,
+    quality: params.has('q') ? parseFloat(params.get('q')) / 100 : null
+  }
 }
+
+const compressToLimit = async (file) => {
+  const bitmap = await createImageBitmap(file)
+  let width = bitmap.width, height = bitmap.height
+  bitmap.close()
+  const needsResize = width > MAX_DIM || height > MAX_DIM
+  if (!needsResize && file.size <= MAX_SERVER_BYTES) return file
+  if (needsResize) {
+    const ratio = Math.min(MAX_DIM / width, MAX_DIM / height)
+    width = Math.round(width * ratio); height = Math.round(height * ratio)
+  }
+  const originalBitmap = await createImageBitmap(file)
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  let scale = 1
+  while (scale >= 0.1) {
+    canvas.width = Math.round(width * scale); canvas.height = Math.round(height * scale)
+    ctx.drawImage(originalBitmap, 0, 0, canvas.width, canvas.height)
+    let quality = 0.9
+    while (quality >= 0.1) {
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', quality))
+      if (blob && blob.size <= MAX_SERVER_BYTES) {
+        originalBitmap.close()
+        return new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg', lastModified: file.lastModified })
+      }
+      quality = parseFloat((quality - 0.1).toFixed(1))
+    }
+    scale = parseFloat((scale - 0.1).toFixed(1))
+  }
+  originalBitmap.close()
+  return null
+}
+
 export default function Main () {
-  const theme = createTheme()
-  const [, setCursor] = useCursor()
+  const [darkMode, setDarkMode] = useLocalStorage('darkMode', () => window.matchMedia('(prefers-color-scheme: dark)').matches)
+
+  const hashDefaults = useMemo(() => parseHash(), [])
+
+  const theme = useMemo(() => createTheme({
+    palette: {
+      mode: darkMode ? 'dark' : 'light',
+      primary: { main: '#0ea5e9' },
+      secondary: { main: '#0ea5e9' },
+      background: {
+        default: darkMode ? '#0c0e12' : '#f0f2f5',
+        paper: darkMode ? '#161a22' : '#ffffff'
+      },
+      divider: darkMode ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.08)',
+      text: {
+        primary: darkMode ? '#e2e8f0' : '#0f172a',
+        secondary: darkMode ? '#64748b' : '#64748b'
+      }
+    },
+    shape: { borderRadius: 8 },
+    typography: { fontFamily: '"Inter", system-ui, sans-serif' },
+    components: {
+      MuiButton: { styleOverrides: { root: { textTransform: 'none', fontWeight: 600, letterSpacing: 0 } } },
+      MuiChip: { styleOverrides: { root: { fontWeight: 600 } } }
+    }
+  }), [darkMode])
+
   const [files, setFiles] = useState([])
   const fileInputRef = useRef()
-  const [requestState, setRequestState] = useState(requestStateEnum.none)
-  const convert = () => {
-    if (!import.meta.env.VITE_ENV) {
-      logEvent(getAnalytics(), 'conversion_start', {
-        files: files.filter((item) => !item.fileconverted || !item.error).length
-      })
+  useEffect(() => {
+    const save = async () => {
+      try {
+        const serializable = await Promise.all(files.map(async f => {
+          const obj = { name: f.name, size: f.size, type: f.type, lastModified: f.lastModified, newName: f.newName, outputFormat: f.outputFormat, conversionMs: f.conversionMs, overrideFormat: f.overrideFormat, error: f.error, downloable: f.downloable }
+          if (f.previewUrl) { obj._previewB64 = f.previewUrl }
+          if (f.fileconverted) {
+            try {
+              const ab = await f.fileconverted.arrayBuffer()
+              const bytes = new Uint8Array(ab)
+              let binary = ''
+              for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+              obj._convertedB64 = `data:${f.fileconverted.type};base64,${btoa(binary)}`
+              obj._convertedType = f.fileconverted.type
+            } catch {}
+          }
+          return obj
+        }))
+        sessionStorage.setItem('files', JSON.stringify(serializable))
+      } catch {}
     }
+    save()
+  }, [files])
+  const filesRef = useRef(files)
+  useEffect(() => { filesRef.current = files }, [files])
+  const listRef = useRef()
+  const [requestState, setRequestState] = useState(requestStateEnum.none)
+  const [dragOver, setDragOver] = useState(false)
+  const [undoRemove, setUndoRemove] = useState(null)
+  const [filenameTemplate, setFilenameTemplate] = useLocalStorage('filenameTemplate', '{name}')
+  const [viewMode, setViewMode] = useLocalStorage('viewMode', 'grid')
+  const [bgColor, setBgColor] = useLocalStorage('bgColor', '#ffffff')
+  const [preview, setPreview] = useState(null)
+  const [format, setFormat] = useState(() => hashDefaults.format || localStorage.getItem('format') || 'webp')
+  const getQualityForFormat = useCallback((fmt) => {
+    const stored = localStorage.getItem(`quality_${fmt}`)
+    return stored ? parseFloat(stored) : 0.85
+  }, [])
+  const [quality, setQuality] = useState(() => hashDefaults.quality ?? getQualityForFormat(hashDefaults.format || localStorage.getItem('format') || 'webp'))
+  const [addingFiles, setAddingFiles] = useState(false)
+  const [autoConvert, setAutoConvert] = useLocalStorage('autoConvert', false)
+  const [stripMeta, setStripMeta] = useLocalStorage('stripMeta', false)
+  const [resize, setResize] = useState({ w: '', h: '', lock: true })
+  const [limitDialog, setLimitDialog] = useState(null)
+  const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'warning' })
+  const snackQueueRef = useRef([])
+  const [selected, setSelected] = useState(new Set())
+  const [selectMode, setSelectMode] = useState(false)
+  const showSnackbar = useCallback((msg, severity = 'warning') => {
+    const item = { message: msg, severity }
+    if (!snackbar.open && snackQueueRef.current.length === 0) {
+      setSnackbar({ ...item, open: true })
+    } else {
+      snackQueueRef.current = [...snackQueueRef.current, item]
+    }
+  }, [snackbar.open])
+
+  useEffect(() => { setQuality(getQualityForFormat(format)) }, [format])
+  useEffect(() => { localStorage.setItem('format', format) }, [format])
+  useEffect(() => { localStorage.setItem(`quality_${format}`, quality) }, [quality, format])
+
+  useEffect(() => {
+    const lossless = LOSSLESS_FORMATS.includes(format)
+    const q = lossless ? '' : `&q=${Math.round(quality * 100)}`
+    window.history.replaceState(null, '', `#format=${format}${q}`)
+  }, [format, quality])
+
+  const isLoading = (state) => state === requestStateEnum.loading || state === requestStateEnum.stillLoading
+
+  useEffect(() => {
+    const loading = isLoading(requestState)
+    const pending = files.filter(f => !f.fileconverted && !f.error).length
+    if (loading) {
+      document.title = `(${pending} converting...) Image Converter`
+    } else if (requestState === requestStateEnum.done) {
+      document.title = '✅ Image Converter'
+      const t = setTimeout(() => { document.title = 'Image Converter' }, 3000)
+      return () => clearTimeout(t)
+    } else {
+      document.title = 'Image Converter'
+    }
+  }, [requestState, files])
+
+  useEffect(() => {
+    if (requestState !== requestStateEnum.done) return
+    if (!('Notification' in window)) return
+    if (Notification.permission !== 'granted') { Notification.requestPermission(); return }
+    const notification = new Notification('Conversion finished', {
+      body: `Your files have been converted${files.every(item => item.downloable) ? '' : ', some files may have errors'}`,
+      tag: 'convertion', timestamp: Date.now()
+    })
+    notification.addEventListener('click', () => { window.focus(); notification.close() })
+    const t = setTimeout(() => notification.close(), 5000)
+    return () => clearTimeout(t)
+  }, [requestState, files])
+
+  const convert = useCallback((filesToConvert) => {
+    if (!Array.isArray(filesToConvert)) filesToConvert = filesRef.current
+    track('conversion_start', { files: filesToConvert.filter(item => !item.fileconverted || !item.error).length })
     setRequestState(requestStateEnum.loading)
-    setCursor('wait')
-    const temp = [...files]
+    document.body.style.cursor = 'wait'
+    const temp = [...filesToConvert]
     const promises = []
     for (const item of temp) {
-      if (item.fileconverted || item.error) {
-        continue
-      }
-      const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 60000)
+      if (item.fileconverted || item.error) continue
+      item.progress = 0
+      item._convStart = Date.now()
       const promise = new Promise((resolve, reject) => {
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 60000)
         const formData = new FormData()
         formData.append('image', item)
-        fetch(API_URL, { method: 'POST', body: formData, signal: controller.signal }).then(async (res) => {
-          if (!res.ok) {
-            item.error = (await res.json()).message
-            throw new Error(item.error)
-          }
-          return res.blob()
-        }).then((blob) => {
-          item.fileconverted = blob
-          item.downloable = true
-          resolve(item)
-        }).catch((error) => {
-          item.error = error.name === 'AbortError' ? 'Request timed out' : (item.error || error.message || 'Network error')
-          console.error(item.error)
-          reject(item.error)
-        }).finally(() => clearTimeout(timeout))
+        const fileFormat = item.overrideFormat || format
+        const fileQuality = item.overrideQuality ?? (item.overrideFormat ? getQualityForFormat(item.overrideFormat) : quality)
+        const fileLossless = LOSSLESS_FORMATS.includes(fileFormat)
+        const paramObj = { format: fileFormat, ...(fileLossless ? {} : { quality: fileQuality }), ...(stripMeta ? { strip: '1' } : {}), ...(resize.w ? { width: resize.w } : {}), ...(resize.h ? { height: resize.h } : {}), ...(!fileLossless ? { bg: bgColor.replace('#', '') } : {}) }
+        const params = new URLSearchParams(paramObj)
+        fetch(`${API_URL}?${params.toString()}`, { method: 'POST', body: formData, signal: controller.signal })
+          // eslint-disable-next-line no-extra-semi
+          .then(async (res) => {
+            if (!res.ok) throw new Error((await res.json()).message || 'Server error')
+            const reader = res.body.getReader()
+            const decoder = new TextDecoder()
+            let buffer = '', currentEvent = '', base64Chunks = ''
+            while (true) {
+              const { done, value } = await reader.read()
+              if (done) break
+              buffer += decoder.decode(value, { stream: true })
+              const lines = buffer.split('\n')
+              buffer = lines.pop()
+              for (const line of lines) {
+                if (line.startsWith('event:')) {
+                  currentEvent = line.slice(6).trim()
+                } else if (line.startsWith('data:')) {
+                  const data = line.slice(5).trim()
+                  if (currentEvent === 'progress') { item.progress = parseInt(data); setFiles(prev => [...prev]) }
+                  else if (currentEvent === 'chunk') { base64Chunks += data }
+                  else if (currentEvent === 'done') {
+                    const blob = await fetch(`data:image/${data};base64,${base64Chunks}`).then(r => r.blob())
+                    item.fileconverted = blob; item.downloable = true; item.progress = 100; item.outputFormat = data; item.conversionMs = Date.now() - (item._convStart || Date.now())
+                    if (item.convertedUrl) URL.revokeObjectURL(item.convertedUrl)
+                    item.convertedUrl = URL.createObjectURL(blob)
+                    base64Chunks = ''; setFiles(prev => [...prev]); resolve(item)
+                  } else if (currentEvent === 'error') { throw new Error(data) }
+                }
+              }
+            }
+          })
+          .catch((error) => {
+            item.error = error.name === 'AbortError' ? 'Request timed out' : (error.message || 'Network error')
+            track('conversion_error', { error: item.error }); setFiles(prev => [...prev]); reject(item.error)
+          })
+          .finally(() => clearTimeout(timeout))
       })
       promises.push(promise)
     }
     const timeOut = setTimeout(() => {
       setRequestState(requestStateEnum.stillLoading)
+      showSnackbar('Service is slow — it may be waking up. Please wait or cancel.', 'warning')
     }, 30000)
+    const toConvert = temp.filter(f => !f.error)
     Promise.allSettled(promises).then((values) => {
       const hasErrors = values.some(v => v.status === 'rejected')
-      if (!import.meta.env.VITE_ENV) {
-        logEvent(getAnalytics(), hasErrors ? 'convert_image_error' : 'convert_image', {
-          convertedFiles: values.filter(v => v.status === 'fulfilled').length,
-          totalFiles: files.length
-        })
-      }
+      track(hasErrors ? 'convert_image_error' : 'convert_image', { convertedFiles: values.filter(v => v.status === 'fulfilled').length, totalFiles: promises.length })
     }).finally(() => {
-      clearTimeout(timeOut)
-      setCursor('auto')
-      setFiles([...temp])
+      clearTimeout(timeOut); document.body.style.cursor = 'auto'
       setRequestState(requestStateEnum.done)
-      setTimeout(() => {
-        setRequestState(requestStateEnum.none)
-      }, 3000)
+      if (promises.length > 0 && !toConvert.every(f => f.error)) {
+        const done = toConvert.filter(f => f.downloable)
+        const msg = done.length === toConvert.length
+          ? `${plural(done.length, 'file')} converted!`
+          : 'Conversion done — some files had errors.'
+        showSnackbar(msg, done.length === toConvert.length ? 'success' : 'warning')
+      }
+      const t = setTimeout(() => setRequestState(requestStateEnum.none), 3000)
+      return () => clearTimeout(t)
     })
-  }
+  }, [format, quality, stripMeta, resize, bgColor, showSnackbar])
+
   useEffect(() => {
-    if (('Notification' in window) && Notification.permission !== 'granted') {
-      Notification.requestPermission()
+    const handleKey = (e) => {
+      if (e.key === 'Enter' && !e.target.matches('input, textarea')) {
+        const pending = files.filter(f => !f.fileconverted && !f.error)
+        const loading = isLoading(requestState)
+        if (pending.length > 0 && !loading) convert()
+      }
+      if ((e.key === 'd' || e.key === 'D') && e.ctrlKey && e.shiftKey) {
+        if (files.filter(f => f.fileconverted && f.downloable).length >= 2) document.getElementById('bulk-download-btn')?.click()
+      }
     }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [files, requestState, convert])
+
+  const finalizeAddFiles = useCallback(async (temp, source) => {
+    const compressed = await Promise.all(temp.map(async (f) => {
+      if (f.fileconverted || f.size <= MAX_SERVER_BYTES) return f
+      const result = await compressToLimit(f)
+      if (!result) { showSnackbar(`Could not compress ${f.name} under 2MB`, 'warning'); return null }
+      result.previewUrl = f.previewUrl || URL.createObjectURL(result); result.wasCompressed = true
+      return result
+    }))
+    const validCompressed = compressed.filter(Boolean)
+    const compressedCount = compressed.filter(f => f?.wasCompressed).length
+    const heicCount = validCompressed.filter(f => f?.wasHeic).length
+    if (compressedCount > 0) showSnackbar(`${plural(compressedCount, 'file')} compressed to fit under 2MB`, 'info')
+    if (heicCount > 0) showSnackbar(`${plural(heicCount, 'HEIC file')} converted to JPEG for compatibility`, 'info')
+    track('file_added', { count: validCompressed.length, source })
+    if (heicCount > 0) track('heic_converted', { count: heicCount })
+    if (compressedCount > 0) track('file_compressed', { count: compressedCount })
+    validCompressed.forEach(f => { if (!f.previewUrl) f.previewUrl = URL.createObjectURL(f) })
+    setFiles([...validCompressed])
+    setAddingFiles(false)
+    if (autoConvert) convert(validCompressed)
+    listRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [autoConvert, convert, showSnackbar])
+
+  const addFiles = useCallback(async (inputFiles, source = 'browse') => {
+    if (undoRemoveRef.current) { clearTimeout(undoRemoveRef.current.timer); setUndoRemove(null) }
+    setAddingFiles(true)
+    try {
+      const processed = await Promise.all(inputFiles.map(async (f) => {
+        if (isHeic(f)) {
+          try {
+            const libheif = await import('libheif-js')
+            const decoder = new libheif.HeifDecoder()
+            const arrayBuffer = await f.arrayBuffer()
+            const data = decoder.decode(new Uint8Array(arrayBuffer))
+            if (!data || data.length === 0) throw new Error('No images decoded')
+            const image = data[0]
+            const width = image.get_width(), height = image.get_height()
+            const canvas = document.createElement('canvas')
+            canvas.width = width; canvas.height = height
+            const ctx = canvas.getContext('2d')
+            const imageData = ctx.createImageData(width, height)
+            await new Promise((res, rej) => image.display(imageData, (result) => result ? res() : rej(new Error('Display failed'))))
+            ctx.putImageData(imageData, 0, 0)
+            const jpeg = await new Promise((res, rej) => canvas.toBlob(b => b ? res(b) : rej(new Error('toBlob failed')), 'image/jpeg', 0.9))
+            const converted = new File([jpeg], f.name.replace(/\.(heic|heif)$/i, '.jpg'), { type: 'image/jpeg' })
+            converted.previewUrl = URL.createObjectURL(jpeg); converted.wasHeic = true
+            return converted
+          } catch (e) {
+            console.error('HEIC conversion error:', e)
+            showSnackbar(`Could not load HEIC file: ${f.name}`, 'error')
+            return null
+          }
+        }
+        return f
+      }))
+      const valid = processed.filter(Boolean)
+      fileInputRef.current.value = ''
+      const currentFiles = filesRef.current
+      const dupeAgainstExisting = valid.filter(v => currentFiles.some(f => isSameFile(f, v)))
+      const uniqueValid = valid.filter((v, i) => !valid.slice(0, i).some(u => isSameFile(u, v)))
+      const newFiles = uniqueValid.filter(v => !currentFiles.some(f => isSameFile(f, v)))
+      if (newFiles.length === 0) { showSnackbar(dupeAgainstExisting.length > 0 ? 'File already exists' : 'No new files to add', 'warning'); setAddingFiles(false); return }
+      const temp = [...newFiles, ...currentFiles]
+      const pendingTemp = temp.filter(item => !item.fileconverted)
+      if (pendingTemp.length > 5) {
+        const capped = [...temp.filter(f => f.fileconverted), ...pendingTemp.slice(0, 5)]
+        const removed = pendingTemp.slice(5)
+        setLimitDialog({ source, temp: capped, removedCount: removed.length, removedNames: removed.map(f => f.name) })
+        return
+      }
+      await finalizeAddFiles(temp, source)
+    } catch {
+      setAddingFiles(false)
+    }
+  }, [fileInputRef, finalizeAddFiles, showSnackbar])
+
+  const handleLimitKeep = () => {
+    setLimitDialog(null)
+    setAddingFiles(false)
+  }
+
+  const handleLimitReplace = useCallback(() => {
+    const { temp, source } = limitDialog
+    setLimitDialog(null)
+    finalizeAddFiles(temp, source)
+  }, [limitDialog, finalizeAddFiles])
+
+  useEffect(() => {
+    const handlePaste = (e) => {
+      const imageFiles = Array.from(e.clipboardData?.items || [])
+        .filter(i => i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean)
+      if (imageFiles.length > 0) addFiles(imageFiles, 'paste')
+    }
+    window.addEventListener('paste', handlePaste)
+    return () => window.removeEventListener('paste', handlePaste)
+  }, [addFiles])
+
+  const retryFile = useCallback((index) => {
+    setFiles(prev => {
+      const temp = [...prev]
+      clearConversionState(temp[index])
+      delete temp[index].error
+      return temp
+    })
   }, [])
+
+  const removeFile = useCallback((index) => {
+    setFiles(prev => {
+      const file = prev[index]
+      setUndoRemove({ file, index, timer: setTimeout(() => {
+        if (file.previewUrl) URL.revokeObjectURL(file.previewUrl)
+        if (file.convertedUrl) URL.revokeObjectURL(file.convertedUrl)
+        setUndoRemove(null)
+      }, 5000) })
+      return prev.filter((_, i) => i !== index)
+    })
+  }, [])
+
+  const handleUndoRemove = useCallback(() => {
+    if (!undoRemove) return
+    clearTimeout(undoRemove.timer)
+    setFiles(prev => {
+      const next = [...prev]
+      next.splice(undoRemove.index, 0, undoRemove.file)
+      return next
+    })
+    setUndoRemove(null)
+  }, [undoRemove])
+
+  const undoRemoveRef = useRef(null)
+  useEffect(() => { undoRemoveRef.current = undoRemove }, [undoRemove])
+
+  const reconvertAll = useCallback((overrideFormat, overrideQuality) => {
+    const updated = filesRef.current.map(f => {
+      clearConversionState(f)
+      if (overrideFormat !== undefined) f.overrideFormat = overrideFormat
+      else delete f.overrideFormat
+      if (overrideQuality !== undefined) f.overrideQuality = overrideQuality
+      else delete f.overrideQuality
+      return f
+    })
+    setFiles(updated)
+    convert(updated)
+  }, [convert])
+
+  useEffect(() => {
+    if (!preview) return
+    const previewFiles = files.filter(f => f.convertedUrl || f.previewUrl)
+    const handleArrow = (e) => {
+      if (e.key === 'Escape') { setPreview(null); return }
+      const idx = previewFiles.indexOf(preview)
+      if (e.key === 'ArrowRight' && idx < previewFiles.length - 1) setPreview(previewFiles[idx + 1])
+      if (e.key === 'ArrowLeft' && idx > 0) setPreview(previewFiles[idx - 1])
+    }
+    window.addEventListener('keydown', handleArrow)
+    return () => window.removeEventListener('keydown', handleArrow)
+  }, [preview, files])
+
+  const loading = isLoading(requestState)
+  const pendingCount = files.filter(f => !f.fileconverted && !f.error).length
+  const convertedCount = files.filter(f => f.fileconverted).length
+  const overallProgress = useMemo(() => {
+    const converting = files.filter(f => !f.fileconverted && !f.error)
+    if (!loading || converting.length === 0) return 0
+    return Math.round(converting.reduce((sum, f) => sum + (f.progress || 0), 0) / converting.length)
+  }, [files, loading])
+
   return (
     <>
+      <Box sx={{ '@keyframes pulse': { '0%,100%': { transform: 'scale(1)', boxShadow: '0 0 0 0 rgba(14,165,233,0.4)' }, '50%': { transform: 'scale(1.02)', boxShadow: '0 0 0 6px rgba(14,165,233,0)' } }, '@keyframes shimmer': { '0%': { backgroundPosition: '-200% 0' }, '100%': { backgroundPosition: '200% 0' } } }} />
       <ThemeProvider theme={theme}>
         <CssBaseline />
-        <Stack maxWidth='100dvw' height='100dvh' sx={{ display: 'flex', flexDirection: 'column' }}>
-          <Stack component='header' direction='column' alignItems='center' mt={1}>
-            <Typography variant='h1' fontSize={32} fontWeight={400} textTransform='uppercase'>Image converter</Typography>
-            <Typography variant='h2' fontSize={12} sx={{ ':first-letter': { textTransform: 'uppercase' }, textTransform: 'lowercase' }}>Convert Images to WebP Format Quickly and Easily</Typography>
-          </Stack>
-          <Box component='main' display='flex' flexDirection='column' flex={1}>
-            <Box sx={{ position: 'sticky', backgroundColor: `${alpha(theme.palette.background.default, 0.25)}`, width: '100%', display: 'flex', flex: 0, alignItems: 'center', justifyContent: 'center', zIndex: 2, left: 0, top: 0, flexDirection: 'column', backdropFilter: 'blur(5px)', border: 1, borderColor: theme.palette.divider, borderLeft: 0, borderRight: 0, borderTop: 0 }}>
-              <InputFile files={[files, setFiles]} inputRef={fileInputRef} converter={convert} loading={requestState === requestStateEnum.loading || requestState === requestStateEnum.stillLoading} requestState={requestState} />
+        <Stack maxWidth='100dvw' height='100dvh' sx={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', bgcolor: 'background.default' }}>
+
+          <Box component='header' sx={{ flexShrink: 0, borderBottom: 1, borderColor: 'divider', backgroundColor: alpha(theme.palette.background.default, 0.9), backdropFilter: 'blur(20px)', position: 'sticky', top: 0, zIndex: 10 }}>
+            <Stack direction='row' alignItems='center' justifyContent='space-between' px={3} py={1}>
+              <Stack direction='row' alignItems='center' gap={1.5}>
+                <Box sx={{ width: 30, height: 30, borderRadius: 1.5, bgcolor: 'primary.main', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                  <ImageOutlined sx={{ color: '#fff', fontSize: 16 }} />
+                </Box>
+                <Stack direction='row' alignItems='baseline' gap={0.75}>
+                  <Typography fontWeight={700} fontSize={14} letterSpacing={-0.2} color='text.primary'>Image Converter</Typography>
+                  <Typography fontSize={11} color='text.secondary' sx={{ display: { xs: 'none', sm: 'block' } }}>WebP · PNG · JPEG · GIF · BMP · HEIC</Typography>
+                </Stack>
+              </Stack>
+              <Stack direction='row' alignItems='center' gap={0.5}>
+                <IconButton onClick={() => setDarkMode(d => !d)} size='small' sx={{ color: 'text.secondary', '&:hover': { color: 'text.primary' } }}>
+                  {darkMode ? <LightMode sx={{ fontSize: 16 }} /> : <DarkMode sx={{ fontSize: 16 }} />}
+                </IconButton>
+              </Stack>
+            </Stack>
+            {addingFiles && <LinearProgress sx={{ height: 2 }} />}
+          </Box>
+
+          <input type='file' accept='image/*,.heic,.heif' multiple id='input-file'
+            onChange={(e) => addFiles(getInputFiles(e))} ref={fileInputRef} style={{ display: 'none' }} />
+
+          {dragOver && files.length > 0 && (
+            <Box sx={{ position: 'fixed', inset: 0, zIndex: 9999, backgroundColor: alpha(theme.palette.background.default, 0.85), backdropFilter: 'blur(8px)', border: '2px dashed', borderColor: 'primary.main', pointerEvents: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <Stack alignItems='center' gap={1.5}>
+                <Box sx={{ width: 56, height: 56, borderRadius: 2, border: '1.5px solid', borderColor: 'primary.main', backgroundColor: alpha(theme.palette.primary.main, 0.08), display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <Upload sx={{ fontSize: 28, color: 'primary.main' }} />
+                </Box>
+                <Typography fontSize={15} fontWeight={600} color='primary'>Drop to add images</Typography>
+              </Stack>
             </Box>
-            <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, flex: 1 }}>
-              <Box display='flex' alignItems='center' height={{ xs: '100px', md: '100%' }} sx={{ maxWidth: { md: '100%', lg: '300px' }, flex: { md: '0.25', sm: '1' } }} className='ad-wrapper'>
-                <GoogleAds adSlot='1558281832' />
-              </Box>
-              <FileList files={[files, setFiles]} inputRef={fileInputRef} />
-              <Box display='flex' alignItems='center' height={{ xs: '100px', md: '100%' }} sx={{ maxWidth: { md: '100%', lg: '300px' }, flex: { md: '0.25', sm: '1' } }} className='ad-wrapper'>
-                <GoogleAds adSlot='5292510382' />
-              </Box>
+          )}
+
+          <Box component='main' display='flex' flex={1} sx={{ minHeight: 0, backgroundImage: theme.palette.mode === 'dark' ? 'radial-gradient(circle, rgba(255,255,255,0.04) 1px, transparent 1px)' : 'radial-gradient(circle, rgba(0,0,0,0.06) 1px, transparent 1px)', backgroundSize: '20px 20px' }}>
+            <Box display={{ xs: 'none', lg: 'flex' }} alignItems='flex-start' justifyContent='center' sx={{ width: 280, flexShrink: 0 }} className='ad-wrapper'>
+              <GoogleAds adSlot='1558281832' />
+            </Box>
+            <Box flex={1} display='flex' flexDirection='column' minWidth={0} sx={{ overflowY: 'auto', minHeight: 0 }} ref={listRef}>
+              {files.length > 0 && files.every(f => f.error) && (
+                <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, gap: 1.5, p: 4, textAlign: 'center' }}>
+                  <Typography fontSize={32}>😵</Typography>
+                  <Typography fontWeight={700} fontSize={15}>All files failed to convert</Typography>
+                  <Typography color='text.secondary' fontSize={13}>Try a different format, lower quality, or smaller files.</Typography>
+                  <Button size='small' variant='outlined' onClick={() => files.forEach((_, i) => retryFile(i))} sx={{ borderRadius: 2, fontSize: 12, mt: 0.5 }}>Retry all</Button>
+                </Box>
+              )}
+              <FileList files={[files, setFiles]} inputRef={fileInputRef} addFiles={addFiles} loading={loading}
+                onRetry={retryFile} onPreview={setPreview} onConvert={(f) => { clearConversionState(f); setFiles(prev => [...prev]); convert([f]) }}
+                onRemove={removeFile} filenameTemplate={filenameTemplate} viewMode={viewMode} setViewMode={setViewMode}
+                selected={selected} setSelected={setSelected} selectMode={selectMode} setSelectMode={setSelectMode} />
+            </Box>
+            <Box display={{ xs: 'none', lg: 'flex' }} alignItems='flex-start' justifyContent='center' sx={{ width: 280, flexShrink: 0 }} className='ad-wrapper'>
+              <GoogleAds adSlot='5292510382' />
             </Box>
           </Box>
-          <Box component='footer' sx={{ backgroundColor: theme.palette.background.default }}>
-            <Typography variant='body2' textAlign='center' maxWidth='90%' mx='auto'>
-              Made with ❤️ by &copy;
-              <Link href='https://twozer00.dev' target='_blank' color='secondary'>
-                <strong>TwoZer00</strong>
-              </Link>
-              {` ${new Date().getFullYear()}`}
-              <br />
-              <Typography variant='caption' color='inherit' sx={{ height: { xs: '3ch', md: 'auto' }, overflow: { xs: 'scroll', md: 'visible' }, display: 'block' }}>
-                This WebP image converter is perfect for developers, designers, and anyone looking to optimize their multimedia content.
-                Convert images from JPEG, PNG, or GIF to WebP for free and without limits. Improve your website's performance with faster, lightweight images.
-              </Typography>
+
+          <BottomBar files={[files, setFiles]} inputRef={fileInputRef} addFiles={addFiles} converter={convert}
+            loading={loading} onDragOver={setDragOver} convertedCount={convertedCount}
+            totalCount={files.filter(f => !f.error).length} format={format} setFormat={setFormat}
+            quality={quality} setQuality={setQuality} addingFiles={addingFiles} pendingCount={pendingCount}
+            overallProgress={overallProgress} autoConvert={autoConvert} setAutoConvert={setAutoConvert}
+            stripMeta={stripMeta} setStripMeta={setStripMeta} resize={resize} setResize={setResize}
+            reconvertAll={reconvertAll} filenameTemplate={filenameTemplate} setFilenameTemplate={setFilenameTemplate}
+            viewMode={viewMode} setViewMode={setViewMode} bgColor={bgColor} setBgColor={setBgColor}
+            selected={selected} selectMode={selectMode} />
+
+          <Box component='footer' sx={{ flexShrink: 0, borderTop: 1, borderColor: 'divider', display: { xs: 'none', sm: 'block' } }}>
+            <Typography variant='caption' color='text.disabled' textAlign='center' display='block' py={0.75}>
+              Made with ❤️ by{' '}
+              <Link href='https://twozer00.dev' target='_blank' rel='noreferrer' color='inherit' underline='hover'><strong>TwoZer00</strong></Link>
+              {' '}· {new Date().getFullYear()}
             </Typography>
           </Box>
+
           <Snackbar
-            open={requestStateEnum.stillLoading === requestState}
-            anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+            open={snackbar.open}
+            autoHideDuration={4000}
+            onClose={(_, reason) => { if (reason !== 'clickaway') setSnackbar(s => ({ ...s, open: false })) }}
+            TransitionProps={{ onExited: () => {
+              if (snackQueueRef.current.length > 0) {
+                const [next, ...rest] = snackQueueRef.current
+                snackQueueRef.current = rest
+                setSnackbar({ ...next, open: true })
+              }
+            }}}
+            anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
             TransitionComponent={Slide}
           >
-            <Alert
-              severity='warning'
-              variant='filled'
-              sx={{ width: '100%' }}
-            >
-              Service may take more than 50 seconds if not in use. <br />
+            <Alert severity={snackbar.severity} variant='filled' onClose={() => setSnackbar(s => ({ ...s, open: false }))}>
+              {snackbar.message}
             </Alert>
           </Snackbar>
+          <Snackbar open={Boolean(undoRemove)} autoHideDuration={5000} onClose={() => { clearTimeout(undoRemove?.timer); setUndoRemove(null) }} anchorOrigin={{ vertical: 'top', horizontal: 'center' }} TransitionComponent={Slide}>
+            <Alert severity='info' variant='filled' action={<Button color='inherit' size='small' onClick={handleUndoRemove}>Undo</Button>} onClose={() => { clearTimeout(undoRemove?.timer); setUndoRemove(null) }}>
+              File removed
+            </Alert>
+          </Snackbar>
+
         </Stack>
+
+        {limitDialog && (
+          <Dialog open onClose={handleLimitReplace} PaperProps={{ sx: { borderRadius: 3, minWidth: 300, maxWidth: 360 } }}>
+            <DialogTitle sx={{ pb: 1 }}>
+              <Typography fontWeight={600} fontSize={14}>File limit reached</Typography>
+            </DialogTitle>
+            <DialogContent sx={{ pt: '0 !important', pb: 1 }}>
+              <Typography variant='body2' color='text.secondary' fontSize={13} mb={1.5}>
+                Only 5 pending files allowed. These {plural(limitDialog.removedCount, 'file')} dropped:
+              </Typography>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                {limitDialog.removedNames.map(name => (
+                  <Typography key={name} fontSize={12} fontWeight={500} noWrap sx={{ px: 1, py: 0.5, borderRadius: 1.5, bgcolor: 'action.hover' }}>{name}</Typography>
+                ))}
+              </Box>
+            </DialogContent>
+            <DialogActions sx={{ px: 2.5, pb: 2 }}>
+              <Button onClick={handleLimitReplace} size='small' variant='contained' disableElevation fullWidth sx={{ borderRadius: 2, fontSize: 12 }}>OK</Button>
+            </DialogActions>
+          </Dialog>
+        )}
+        {preview && (() => {
+          const previewFiles = files.filter(f => f.convertedUrl || f.previewUrl)
+          const idx = previewFiles.indexOf(preview)
+          return (
+            <PreviewModal file={preview} idx={idx} total={previewFiles.length}
+              onClose={() => setPreview(null)}
+              onPrev={idx > 0 ? () => setPreview(previewFiles[idx - 1]) : null}
+              onNext={idx < previewFiles.length - 1 ? () => setPreview(previewFiles[idx + 1]) : null} />
+          )
+        })()}
       </ThemeProvider>
     </>
   )
-}
-const InputFilename = ({ file, index, placeholder }) => {
-  const [, setFiles] = file
-  const [filename, setFilename] = useState('')
-  const [props, setProps] = useState({
-    readOnly: true
-  })
-  const handleChange = (e) => {
-    setFilename(e.target.value)
-    setFiles((val) => {
-      const temp = [...val]
-      temp[index].newName = e.target.value
-      return temp
-    })
-  }
-
-  useEffect(() => {
-    if (filename.length > 0) {
-      setProps((val) => {
-        const temp = { ...val }
-        temp.readOnly = false
-        temp.endAdornment = <CloseCustomButton setFilename={setFilename} />
-        return temp
-      })
-    } else {
-      setProps((val) => {
-        const temp = { ...val }
-        temp.readOnly = true
-        delete temp.endAdornment
-        return temp
-      })
-      setFiles((val) => {
-        const temp = [...val]
-        delete temp[index].newName
-        return temp
-      })
-    }
-  }, [filename, index, setFiles])
-  return (
-    <>
-      <TextField
-        fullWidth
-        sx={{ '& .MuiInput-root:hover:not(.Mui-disabled, .Mui-error):before': { border: 'none' }, '& .MuiInput-root:before': { border: 'none' } }}
-        InputProps={props}
-        inputProps={{ autoComplete: 'off' }}
-        value={filename}
-        placeholder={placeholder}
-        onChange={handleChange}
-        variant='standard'
-        onBlur={() => {
-          setProps((val) => {
-            const temp = { ...val }
-            temp.readOnly = true
-            // delete temp.endAdornment
-            return temp
-          })
-        }}
-        onFocus={() => {
-          setProps((val) => {
-            const temp = { ...val }
-            temp.readOnly = false
-            return temp
-          })
-        }}
-      />
-    </>
-  )
-}
-const CloseCustomButton = ({ setFilename }) => {
-  return (
-    <InputAdornment position='end'>
-      <IconButton
-        size='small' onClick={() => {
-          setFilename('')
-        }}
-      >
-        <Close />
-      </IconButton>
-    </InputAdornment>
-  )
-}
-const InputFile = ({ files, converter, loading, requestState, inputRef }) => {
-  const [data, setData] = files
-  const fileInputRef = inputRef
-  const [anchorEl, setAnchorEl] = useState(null)
-  const open = Boolean(anchorEl)
-  const handleClick = (event) => {
-    setAnchorEl((val) => {
-      if (val) {
-        return null
-      }
-      return event.currentTarget
-    })
-  }
-  const handleClose = () => {
-    setAnchorEl(null)
-  }
-  const handleChange = (e) => {
-    const InputFiles = Array.from(e.target.files)
-    console.log(InputFiles[0])
-    if (data.length > 0 && data.find(item => InputFiles.find(item2 => item2.lastModified === item.lastModified && item2.size === item.size && item2.name === item.name))) {
-      return alert('File already exists')
-    }
-    const temp = [...InputFiles, ...data]
-    if (temp.filter(item => !item.fileconverted).length > 5) {
-      setData([...temp.filter(item => item.fileconverted), ...temp.filter(item => !item.fileconverted).slice(0, 5)])
-      return alert('max 5 file at same time')
-    }
-    if (temp.some(item => getSizeNumber(item.size) >= 5)) {
-      setData(temp.filter(item => getSizeNumber(item.size) < 5))
-      return alert('file size must not be greater than 5MB')
-    }
-    inputRef.current.value = ''
-    setData(temp)
-  }
-  const handleClear = () => {
-    if (window.confirm('Are you sure to clear all files?')) {
-      setData([])
-      fileInputRef.current.value = ''
-    }
-  }
-  const handleClearConverted = () => {
-    if (window.confirm('Are you sure to clear all converted files?')) {
-      setData(data.filter(item => !item.fileconverted))
-      fileInputRef.current.value = ''
-    }
-  }
-  const handleClearNoConverted = () => {
-    if (window.confirm('Are you sure to clear all no converted files?')) {
-      setData(data.filter(item => item.fileconverted))
-      fileInputRef.current.value = ''
-    }
-  }
-  const handleClearErrors = () => {
-    if (window.confirm('Are you sure to clear all files with errors?')) {
-      setData(data.filter(item => !item.error))
-      fileInputRef.current.value = ''
-    }
-  }
-  const handleConvert = () => {
-    converter()
-  }
-
-  useEffect(() => {
-    if (requestStateEnum.done === requestState) {
-      if (('Notification' in window) && Notification.permission === 'granted') {
-        const notification = new Notification('File convertion finished', {
-          body: `Your files have been converted${data.every(item => item.downloable) ? '' : ', some file may have an error'}`,
-          tag: 'convertion',
-          timestamp: Date.now()
-        })
-        notification.addEventListener('click', () => {
-          window.focus()
-          notification.close()
-        })
-        setTimeout(() => {
-          notification.close()
-        }, 5000)
-      }
-    }
-  }, [data, requestState])
-  return (
-    <Box width='100%' display='flex' flexDirection='column'>
-      <Stack mx='auto' my={1} width='fit-content' direction='row' gap={1} flexWrap='wrap' justifyContent='space-around'>
-        <ButtonGroup variant='contained' color='error' disableElevation disabled={loading}>
-          <Button startIcon={<Delete />} disabled={data.length === 0 || loading} color='error' onClick={handleClear}>
-            Clear
-          </Button>
-          <Button
-            aria-controls={open ? 'demo-positioned-menu' : undefined} color='error' aria-haspopup='true' aria-expanded={open ? 'true' : undefined}
-            disabled={data.length === 0 || loading} onClick={handleClick} sx={{ px: 0 }}
-          >
-            <MoreVert />
-            <Menu
-              anchorEl={anchorEl}
-              open={open}
-              onClose={handleClose}
-              MenuListProps={{
-                'aria-labelledby': 'basic-button'
-              }}
-              anchorOrigin={{
-                vertical: 'bottom',
-                horizontal: 'left'
-              }}
-              transformOrigin={{
-                vertical: 'top',
-                horizontal: 'left'
-              }}
-            >
-              <MenuItem onClick={handleClearConverted} disabled={!data.some(item => item.fileconverted)}>
-                <ListItemIcon>
-                  <ChecklistRtl />
-                </ListItemIcon>
-                Clear converted
-              </MenuItem>
-              <MenuItem onClick={handleClearNoConverted} disabled={!data.some(item => !item.fileconverted)}>
-                <ListItemIcon>
-                  <Rule />
-                </ListItemIcon>
-                Clear no converted
-              </MenuItem>
-              <MenuItem onClick={handleClearErrors} disabled={!data.some(item => item.error)}>
-                <ListItemIcon>
-                  <ErrorOutline />
-                </ListItemIcon>
-                Clear with errors
-              </MenuItem>
-            </Menu>
-          </Button>
-        </ButtonGroup>
-        <Box>
-          <input type='file' accept='image/*' multiple hidden id='input-file' onChange={handleChange} ref={fileInputRef} />
-          <Stack component='label' htmlFor='input-file'>
-            <Button disableElevation startIcon={<Upload />} disabled={loading} variant='contained' sx={{ textWrap: 'nowrap', width: 'fit-content' }} component='span' role='button'>
-              Load Files
-            </Button>
-          </Stack>
-        </Box>
-        <Button disableElevation startIcon={<Compare />} variant='contained' sx={{ width: 'fit-content', textWrap: 'nowrap' }} disabled={(data.filter(item => !item.fileconverted && !item.error)).length === 0 || loading} onClick={handleConvert}>
-          Convert {(data.filter(item => !item.fileconverted)).length > 1 && 'all'}
-        </Button>
-      </Stack>
-      <Typography sx={{ alignSelf: 'center', textAlign: 'center', mx: 1 }} variant='caption'>Click "Load Files" to upload your images and convert them to WebP format.</Typography>
-      <LinearProgress sx={{ width: '100%', visibility: `${loading ? 'visible' : 'hidden'}` }} />
-    </Box>
-  )
-}
-const FileList = ({ files, inputRef }) => {
-  const theme = useTheme()
-  const [data, setData] = files
-  const handleClick = (index) => {
-    setData(data.filter((_, i) => i !== index))
-    inputRef.current.value = ''
-  }
-  return (
-    <>
-      <Masonry columns={{ lg: 4, xs: 2 }} spacing={2} sx={{ maxWidth: 'lg', width: '100%', mx: 'auto', p: 1, flex: 1 }}>
-        {data.map((file, index) => (
-          <Box key={index} width='200px' border={1} p={1} boxSizing='content-box' borderRadius={2} borderColor={theme.palette.divider}>
-            <Stack direction='row' alignItems='center' mb={1}>
-              <InputFilename file={[file, setData]} index={index} placeholder={file.name || 'no filename'} />
-            </Stack>
-            <Box position='relative'>
-              <img src={URL.createObjectURL(file.fileconverted || file)} alt={file.name} style={{ height: 'auto', width: '100%', objectFit: 'contain' }} />
-              {((!file.downloable && !file.error)) && <Chip sx={{ m: 2, position: 'absolute', right: 0, top: 0, zIndex: 1, textTransform: 'uppercase' }} color='primary' size='small' variant='contained' label={file.type} />}
-              {file.fileconverted && <Chip sx={{ m: 2, position: 'absolute', right: 0, top: 0, zIndex: 1, textTransform: 'uppercase' }} color='secondary' size='small' variant='contained' label='webp' />}
-              {file.error && <Chip sx={{ m: 2, position: 'absolute', right: 0, top: 0, zIndex: 1, textTransform: 'uppercase' }} color='error' size='small' variant='contained' label='error' />}
-            </Box>
-            <Tooltip title={`${getSizeNumber(file.size) > 5 ? 'File exceeds 5Mb' : ''}`}>
-              <Typography variant='caption' color={`${getSizeNumber(file.size) > 5 ? 'crimson' : 'inherit'}`} textAlign='center' display='block'>{getSize(file.size)}</Typography>
-            </Tooltip>
-            <Stack direction='row' justifyContent='flex-end' alignItems='center'>
-              <Tooltip title='Download the converted image.'>
-                <IconButton size='small' disabled={!file.downloable} component='a' href={file.fileconverted && URL.createObjectURL(file.fileconverted)} download={file.newName?.replace(' ', '-') || true}>
-                  <Download />
-                </IconButton>
-              </Tooltip>
-              <Tooltip title='Remove this file.'>
-                <IconButton size='small' onClick={() => handleClick(index)}>
-                  <Clear />
-                </IconButton>
-              </Tooltip>
-            </Stack>
-            {file.error && <Typography variant='caption' color='crimson' textAlign='center' display='block'>{file.error}</Typography>}
-          </Box>
-        ))}
-      </Masonry>
-    </>
-  )
-}
-InputFile.propTypes = {
-  files: PropTypes.array.isRequired,
-  converter: PropTypes.func.isRequired,
-  loading: PropTypes.bool,
-  requestState: PropTypes.number,
-  inputRef: PropTypes.object.isRequired
-}
-FileList.propTypes = {
-  files: PropTypes.array.isRequired,
-  inputRef: PropTypes.object.isRequired
-}
-InputFilename.propTypes = {
-  file: PropTypes.array.isRequired,
-  index: PropTypes.number.isRequired,
-  placeholder: PropTypes.string
-}
-CloseCustomButton.propTypes = {
-  setFilename: PropTypes.func.isRequired
-}
-const getSize = (size) => {
-  const kb = size / 1024
-  const mb = kb / 1024
-  return (mb > 1) ? `${mb.toFixed(2)} Mb` : `${kb.toFixed(2)} Kb`
-}
-const getSizeNumber = (size) => {
-  const kb = size / 1024
-  const mb = kb / 1024
-  return mb.toFixed(2)
-}
-const IconStatusApi = ({ status, ...props }) => {
-  switch (status) {
-    case 'up':
-      return (
-        <CloudDoneOutlined {...props} />
-      )
-    case 'down':
-      return <CloudOffOutlined {...props} />
-    default:
-      return (
-        <CloudSyncOutlined {...props} />
-      )
-  }
-}
-
-IconStatusApi.propTypes = {
-  status: PropTypes.string.isRequired,
-  fontSize: PropTypes.string
 }

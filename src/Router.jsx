@@ -1,12 +1,13 @@
-import Main, { API_URL_BASE } from './pages/Main'
+import Main from './pages/Main'
+
+const API_URL_BASE = import.meta.env.VITE_API_URL
 
 const router = [
   {
     path: '',
     element: <Main />,
     loader: () => {
-      const STATUS_PATH = '/api/ping'
-      fetch(API_URL_BASE+STATUS_PATH).then(() => console.log('STARTED'))
+      fetch(`${API_URL_BASE}/api/ping`).catch(() => {})
       return null
     }
   }

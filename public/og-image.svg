@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#0c0e12"/>
+      <stop offset="100%" style="stop-color:#161a22"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#0ea5e9"/>
+      <stop offset="100%" style="stop-color:#38bdf8"/>
+    </linearGradient>
+    <pattern id="dots" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="rgba(255,255,255,0.04)"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#dots)"/>
+
+  <!-- Glow -->
+  <ellipse cx="600" cy="315" rx="380" ry="220" fill="#0ea5e9" opacity="0.06"/>
+
+  <!-- Icon box -->
+  <rect x="524" y="155" width="72" height="72" rx="16" fill="#0ea5e9"/>
+  <!-- Image icon (simplified) -->
+  <rect x="538" y="169" width="44" height="44" rx="6" fill="none" stroke="white" stroke-width="2.5"/>
+  <circle cx="549" cy="181" r="4" fill="white"/>
+  <polyline points="538,200 553,187 563,197 571,190 582,203" fill="none" stroke="white" stroke-width="2.5" stroke-linejoin="round"/>
+
+  <!-- Title -->
+  <text x="600" y="284" font-family="Inter, system-ui, sans-serif" font-size="52" font-weight="700" fill="#e2e8f0" text-anchor="middle" letter-spacing="-1">Image Converter</text>
+
+  <!-- Divider -->
+  <rect x="540" y="304" width="120" height="3" rx="2" fill="url(#accent)"/>
+
+  <!-- Subtitle -->
+  <text x="600" y="352" font-family="Inter, system-ui, sans-serif" font-size="24" font-weight="400" fill="#64748b" text-anchor="middle">Free · No sign-up · Fast</text>
+
+  <!-- Format chips -->
+  <g font-family="Inter, system-ui, sans-serif" font-size="18" font-weight="600">
+    <!-- WebP -->
+    <rect x="248" y="392" width="96" height="40" rx="20" fill="rgba(14,165,233,0.15)" stroke="#0ea5e9" stroke-width="1.5"/>
+    <text x="296" y="417" fill="#0ea5e9" text-anchor="middle">WebP</text>
+    <!-- PNG -->
+    <rect x="360" y="392" width="80" height="40" rx="20" fill="rgba(14,165,233,0.15)" stroke="#0ea5e9" stroke-width="1.5"/>
+    <text x="400" y="417" fill="#0ea5e9" text-anchor="middle">PNG</text>
+    <!-- JPEG -->
+    <rect x="456" y="392" width="90" height="40" rx="20" fill="rgba(14,165,233,0.15)" stroke="#0ea5e9" stroke-width="1.5"/>
+    <text x="501" y="417" fill="#0ea5e9" text-anchor="middle">JPEG</text>
+    <!-- GIF -->
+    <rect x="562" y="392" width="76" height="40" rx="20" fill="rgba(14,165,233,0.15)" stroke="#0ea5e9" stroke-width="1.5"/>
+    <text x="600" y="417" fill="#0ea5e9" text-anchor="middle">GIF</text>
+    <!-- BMP -->
+    <rect x="654" y="392" width="84" height="40" rx="20" fill="rgba(14,165,233,0.15)" stroke="#0ea5e9" stroke-width="1.5"/>
+    <text x="696" y="417" fill="#0ea5e9" text-anchor="middle">BMP</text>
+    <!-- HEIC -->
+    <rect x="754" y="392" width="90" height="40" rx="20" fill="rgba(14,165,233,0.15)" stroke="#0ea5e9" stroke-width="1.5"/>
+    <text x="799" y="417" fill="#0ea5e9" text-anchor="middle">HEIC</text>
+  </g>
+
+  <!-- URL -->
+  <text x="600" y="490" font-family="Inter, system-ui, sans-serif" font-size="20" font-weight="500" fill="rgba(100,116,139,0.8)" text-anchor="middle">imageconverter.twozer00.dev</text>
+</svg>
