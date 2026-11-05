@@ -32,3 +32,4 @@ dist-ssr
 .env.production.local
 generate_og.py
 consist.md
+result.jpg

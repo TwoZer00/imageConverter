@@ -1,9 +1,10 @@
 import { PropTypes } from 'prop-types'
 import { useEffect, useState } from 'react'
 import { Box, Stack, Chip, Typography, IconButton, LinearProgress, Tooltip, useTheme, alpha, Menu, MenuItem, Slider, Button } from '@mui/material'
-import { Clear, Download, Refresh, Edit, Autorenew, CheckCircle, ZoomIn, ContentCopy, SwapHoriz, CheckBox, CheckBoxOutlineBlank } from '@mui/icons-material'
+import { Clear, Download, Refresh, Edit, Autorenew, CheckCircle, ZoomIn, ContentCopy, SwapHoriz, CheckBox, CheckBoxOutlineBlank, StarOutlined } from '@mui/icons-material'
 import InputFilename from './InputFilename'
 import { track, getSize, FORMATS, LOSSLESS_FORMATS, getSizeDiff, applyFilenameTemplate, safeName } from '../../utils'
+import { FREE_MAX_QUALITY } from '../../hooks/useAuth'
 
 const SizeDiff = ({ file, sizeDiff, onOpenMenu }) => (
   <>
@@ -32,7 +33,7 @@ const ShimmerOverlay = ({ theme }) => (
 )
 ShimmerOverlay.propTypes = { theme: PropTypes.object.isRequired }
 
-const FormatMenu = ({ anchorEl, onClose, file, onFormatOverride, onConvert, stopDrag, perFileQuality, onQualityChange, setFmtAnchor }) => (
+const FormatMenu = ({ anchorEl, onClose, file, onFormatOverride, onConvert, stopDrag, perFileQuality, onQualityChange, setFmtAnchor, isPro, onUpgrade }) => (
   <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={onClose}
     onClick={e => e.stopPropagation()} onPointerDown={stopDrag}
     anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
@@ -55,8 +56,15 @@ const FormatMenu = ({ anchorEl, onClose, file, onFormatOverride, onConvert, stop
     )}
     {file.overrideFormat && !LOSSLESS_FORMATS.includes(file.overrideFormat) && (
       <Box sx={{ px: 2, py: 1, minWidth: 180 }}>
-        <Typography variant='caption' color='text.secondary' sx={{ fontSize: 10, display: 'block', mb: 0.5 }}>Quality — {Math.round(perFileQuality * 100)}%</Typography>
-        <Slider value={perFileQuality} min={0.1} max={1} step={0.05} onChange={(_, v) => onQualityChange(v)} size='small' sx={{ color: 'secondary.main' }} />
+        <Stack direction='row' alignItems='center' justifyContent='space-between'>
+          <Typography variant='caption' color='text.secondary' sx={{ fontSize: 10, mb: 0.5 }}>Quality — {Math.round(perFileQuality * 100)}%</Typography>
+          {!isPro && (
+            <Tooltip title='Max 80% on free — upgrade for 100%'>
+              <IconButton size='small' onClick={onUpgrade} sx={{ mb: 0.5, p: 0.25, color: 'text.disabled' }}><StarOutlined sx={{ fontSize: 11 }} /></IconButton>
+            </Tooltip>
+          )}
+        </Stack>
+        <Slider value={perFileQuality} min={0.1} max={isPro ? 1 : FREE_MAX_QUALITY} step={0.05} onChange={(_, v) => onQualityChange(v)} size='small' sx={{ color: 'secondary.main' }} />
         {file.fileconverted && (
           <Button size='small' variant='contained' disableElevation fullWidth
             onClick={() => { setFmtAnchor(null); onConvert(file) }}
@@ -70,10 +78,11 @@ FormatMenu.propTypes = {
   anchorEl: PropTypes.object, onClose: PropTypes.func.isRequired, file: PropTypes.object.isRequired,
   onFormatOverride: PropTypes.func.isRequired, onConvert: PropTypes.func.isRequired,
   stopDrag: PropTypes.func.isRequired, perFileQuality: PropTypes.number.isRequired,
-  onQualityChange: PropTypes.func.isRequired, setFmtAnchor: PropTypes.func.isRequired
+  onQualityChange: PropTypes.func.isRequired, setFmtAnchor: PropTypes.func.isRequired,
+  isPro: PropTypes.bool, onUpgrade: PropTypes.func
 }
 
-const ImageCard = ({ file, index, loading, onPreview, onConvert, onRetry, onRemove, editingIndex, setEditingIndex, files, filenameTemplate, viewMode, selectMode, selected, onSelect }) => {
+const ImageCard = ({ file, index, loading, onPreview, onConvert, onRetry, onRemove, editingIndex, setEditingIndex, files, filenameTemplate, viewMode, selectMode, selected, onSelect, isPro, onUpgrade }) => {
   const theme = useTheme()
   const [, setFiles] = files
   const [hovered, setHovered] = useState(false)
@@ -228,7 +237,8 @@ const ImageCard = ({ file, index, loading, onPreview, onConvert, onRetry, onRemo
 
         <FormatMenu anchorEl={fmtAnchor} onClose={() => setFmtAnchor(null)} file={file}
           onFormatOverride={handleFormatOverride} onConvert={onConvert} stopDrag={stopDrag}
-          perFileQuality={perFileQuality} onQualityChange={handleQualityOverride} setFmtAnchor={setFmtAnchor} />
+          perFileQuality={perFileQuality} onQualityChange={handleQualityOverride} setFmtAnchor={setFmtAnchor}
+          isPro={isPro} onUpgrade={onUpgrade} />
       </Box>
     )
   }
@@ -309,7 +319,8 @@ const ImageCard = ({ file, index, loading, onPreview, onConvert, onRetry, onRemo
 
       <FormatMenu anchorEl={fmtAnchor} onClose={() => setFmtAnchor(null)} file={file}
         onFormatOverride={handleFormatOverride} onConvert={onConvert} stopDrag={stopDrag}
-        perFileQuality={perFileQuality} onQualityChange={handleQualityOverride} setFmtAnchor={setFmtAnchor} />
+        perFileQuality={perFileQuality} onQualityChange={handleQualityOverride} setFmtAnchor={setFmtAnchor}
+        isPro={isPro} onUpgrade={onUpgrade} />
 
       {/* Zoom hint */}
       {!loading && (
@@ -453,7 +464,9 @@ ImageCard.propTypes = {
   viewMode: PropTypes.string,
   selectMode: PropTypes.bool,
   selected: PropTypes.bool,
-  onSelect: PropTypes.func
+  onSelect: PropTypes.func,
+  isPro: PropTypes.bool,
+  onUpgrade: PropTypes.func
 }
 
 export default ImageCard

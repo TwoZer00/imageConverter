@@ -1,5 +1,11 @@
 export const track = (event, data) => { if (!import.meta.env.DEV) window.umami?.track(event, data) }
 
+export const getSessionId = () => {
+  let id = localStorage.getItem('sessionId')
+  if (!id) { id = crypto.randomUUID(); localStorage.setItem('sessionId', id) }
+  return id
+}
+
 export const safeName = (name) =>
   name.replace(/[\\/<>*?|"]/g, '').replace(/\.\./g, '').replace(/^[\s.]+|[\s.]+$/g, '') || 'file'
 

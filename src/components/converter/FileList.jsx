@@ -1,5 +1,5 @@
 import { PropTypes } from 'prop-types'
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useCallback } from 'react'
 import { Box, Stack, Chip, Typography, useTheme, alpha, Skeleton, IconButton, Tooltip, Menu, MenuItem } from '@mui/material'
 import { ImageOutlined, IndeterminateCheckBox, CheckBox, CheckBoxOutlineBlank, Sort, Delete, GridView, ViewList } from '@mui/icons-material'
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
@@ -7,6 +7,7 @@ import { SortableContext, rectSortingStrategy, useSortable, arrayMove } from '@d
 import { CSS } from '@dnd-kit/utilities'
 import ImageCard from './ImageCard'
 import { getDropFiles } from '../../utils'
+import { FREE_MAX_QUALITY } from '../../hooks/useAuth'
 
 const SORT_OPTIONS = [
   { value: 'default', label: 'Default order' },
@@ -16,19 +17,19 @@ const SORT_OPTIONS = [
   { value: 'status', label: 'Status' },
 ]
 
-const SortableCard = ({ id, selected, onSelect, selectMode, ...props }) => {
+const SortableCard = ({ id, selected, onSelect, selectMode, isPro, onUpgrade, ...props }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
   return (
     <Box ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.5 : 1 }}
       sx={{ position: 'relative' }}
       {...attributes} {...(selectMode ? {} : listeners)}>
-      <ImageCard {...props} selectMode={selectMode} selected={selected} onSelect={onSelect} />
+      <ImageCard {...props} selectMode={selectMode} selected={selected} onSelect={onSelect} isPro={isPro} onUpgrade={onUpgrade} />
     </Box>
   )
 }
-SortableCard.propTypes = { id: PropTypes.string.isRequired, selected: PropTypes.bool, onSelect: PropTypes.func, selectMode: PropTypes.bool }
+SortableCard.propTypes = { id: PropTypes.string.isRequired, selected: PropTypes.bool, onSelect: PropTypes.func, selectMode: PropTypes.bool, isPro: PropTypes.bool, onUpgrade: PropTypes.func }
 
-const FileList = ({ files, inputRef, addFiles, loading, onRetry, onPreview, onConvert, onRemove, filenameTemplate, viewMode, setViewMode, selected, setSelected, selectMode, setSelectMode }) => {
+const FileList = ({ files, inputRef, addFiles, loading, onRetry, onPreview, onConvert, onRemove, filenameTemplate, viewMode, setViewMode, selected, setSelected, selectMode, setSelectMode, isPro, onUpgrade }) => {
   const theme = useTheme()
   const [data, setData] = files
   const [editingIndex, setEditingIndex] = useState(null)
@@ -64,8 +65,10 @@ const FileList = ({ files, inputRef, addFiles, loading, onRetry, onPreview, onCo
     return copy
   }, [data, sortBy])
 
+  const errorIndices = data.map((f, i) => f.error ? i : -1).filter(i => i !== -1)
   const allSelected = selected.size === data.length && data.length > 0
   const someSelected = selected.size > 0 && !allSelected
+  const allErrorsSelected = errorIndices.length > 0 && errorIndices.every(i => selected.has(i))
 
   const toggleSelectAll = () => {
     if (allSelected) setSelected(new Set())
@@ -89,6 +92,10 @@ const FileList = ({ files, inputRef, addFiles, loading, onRetry, onPreview, onCo
     onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragOver(false) },
     onDrop: (e) => { e.preventDefault(); setDragOver(false); addFiles(getDropFiles(e), 'drop') }
   }
+
+  const handleSelect = useCallback((realIndex) => {
+    setSelected(s => { const n = new Set(s); n.has(realIndex) ? n.delete(realIndex) : n.add(realIndex); return n })
+  }, [setSelected])
 
   if (data.length === 0) {
     return (
@@ -142,8 +149,6 @@ const FileList = ({ files, inputRef, addFiles, loading, onRetry, onPreview, onCo
     )
   }
 
-  const selectedFilesList = data.filter((_, i) => selected.has(i))
-
   return (
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <SortableContext items={sortedData.map(f => `${f.name}-${f.lastModified}`)} strategy={rectSortingStrategy}>
@@ -169,6 +174,21 @@ const FileList = ({ files, inputRef, addFiles, loading, onRetry, onPreview, onCo
                 {allSelected ? <CheckBox sx={{ fontSize: 16, color: 'primary.main' }} /> : someSelected ? <IndeterminateCheckBox sx={{ fontSize: 16 }} /> : <CheckBoxOutlineBlank sx={{ fontSize: 16 }} />}
               </IconButton>
               <Typography variant='caption' color='text.secondary' sx={{ fontSize: 11 }}>{selected.size} selected</Typography>
+              {errorIndices.length > 0 && (
+                <Tooltip title={allErrorsSelected ? 'Deselect errors' : 'Select errors'}>
+                  <Chip
+                    label='Errors'
+                    size='small'
+                    onClick={() => {
+                      if (allErrorsSelected) setSelected(s => { const n = new Set(s); errorIndices.forEach(i => n.delete(i)); return n })
+                      else setSelected(s => { const n = new Set(s); errorIndices.forEach(i => n.add(i)); return n })
+                    }}
+                    color={allErrorsSelected ? 'error' : 'default'}
+                    variant={allErrorsSelected ? 'filled' : 'outlined'}
+                    sx={{ fontSize: 11, height: 26, cursor: 'pointer', fontWeight: 600 }}
+                  />
+                </Tooltip>
+              )}
               {selected.size > 0 && (
                 <Tooltip title='Remove selected'>
                   <IconButton size='small' onClick={handleBatchRemove}
@@ -217,8 +237,9 @@ const FileList = ({ files, inputRef, addFiles, loading, onRetry, onPreview, onCo
                 onPreview={onPreview} onConvert={onConvert} onRetry={onRetry} onRemove={handleRemove}
                 editingIndex={editingIndex} setEditingIndex={setEditingIndex} files={[data, setData]}
                 selectMode={selectMode} selected={selected.has(realIndex)}
-                onSelect={() => setSelected(s => { const n = new Set(s); n.has(realIndex) ? n.delete(realIndex) : n.add(realIndex); return n })}
+                onSelect={() => handleSelect(realIndex)}
                 filenameTemplate={filenameTemplate} viewMode={viewMode}
+                isPro={isPro} onUpgrade={onUpgrade}
               />
             )
           })}
@@ -270,7 +291,9 @@ FileList.propTypes = {
   selected: PropTypes.instanceOf(Set),
   setSelected: PropTypes.func,
   selectMode: PropTypes.bool,
-  setSelectMode: PropTypes.func
+  setSelectMode: PropTypes.func,
+  isPro: PropTypes.bool,
+  onUpgrade: PropTypes.func
 }
 
 export default FileList

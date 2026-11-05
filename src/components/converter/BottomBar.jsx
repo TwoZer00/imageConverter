@@ -1,10 +1,11 @@
 import { PropTypes } from 'prop-types'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Stack, Button, Chip, Typography, IconButton, Menu, MenuItem, ListItemIcon, CircularProgress, Slider, LinearProgress, useTheme, alpha, SwipeableDrawer, Divider, TextField, FormControlLabel, Switch, Tooltip, Dialog, DialogTitle, DialogContent } from '@mui/material'
-import { Delete, Upload, ErrorOutline, MoreVert, BoltRounded, ChecklistRtl, Rule, Tune, LockOutlined, LockOpenOutlined, RestartAlt, FileDownload, FileUpload, HelpOutline, Share, Close } from '@mui/icons-material'
+import { Delete, Upload, ErrorOutline, MoreVert, BoltRounded, ChecklistRtl, Rule, Tune, LockOutlined, LockOpenOutlined, RestartAlt, FileDownload, FileUpload, HelpOutline, Share, Close, StarOutlined } from '@mui/icons-material'
 import ConfirmDialog from './ConfirmDialog'
 import BulkDownload from './BulkDownload'
 import { track, FORMATS, LOSSLESS_FORMATS, getDropFiles, triggerDownload } from '../../utils'
+import { FREE_MAX_QUALITY } from '../../hooks/useAuth'
 
 const SHORTCUTS = [
   ['↵ Enter', 'Convert pending files'],
@@ -17,7 +18,7 @@ const SHORTCUTS = [
   ['Esc', 'Close preview'],
 ]
 
-const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, convertedCount, totalCount, format, setFormat, quality, setQuality, addingFiles, pendingCount, overallProgress, autoConvert, setAutoConvert, stripMeta, setStripMeta, resize, setResize, reconvertAll, filenameTemplate, setFilenameTemplate, viewMode, setViewMode, bgColor, setBgColor, selected, selectMode }) => {
+const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, convertedCount, totalCount, format, setFormat, quality, setQuality, addingFiles, pendingCount, overallProgress, autoConvert, setAutoConvert, stripMeta, setStripMeta, resize, setResize, reconvertAll, filenameTemplate, setFilenameTemplate, viewMode, setViewMode, bgColor, setBgColor, selected, selectMode, isPro, onUpgrade }) => {
   const theme = useTheme()
   const [data, setData] = files
   const [anchorEl, setAnchorEl] = useState(null)
@@ -36,10 +37,10 @@ const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, 
   const handleConfirmClose = useCallback(() => setConfirm(CONFIRM_CLOSED), [])
   const handleConfirmOk = useCallback(() => { confirm.action?.(); setConfirm(CONFIRM_CLOSED) }, [confirm.action])
 
-  const openSettings = () => setSettingsOpen(true)
-  const closeSettings = () => setSettingsOpen(false)
-  const openShortcuts = () => setShortcutsOpen(true)
-  const closeShortcuts = () => setShortcutsOpen(false)
+  const openSettings = useCallback(() => setSettingsOpen(true), [])
+  const closeSettings = useCallback(() => setSettingsOpen(false), [])
+  const openShortcuts = useCallback(() => setShortcutsOpen(true), [])
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), [])
 
   useEffect(() => {
     const onKey = (e) => {
@@ -120,6 +121,11 @@ const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, 
 
   const handleShareLink = () => navigator.clipboard.writeText(window.location.href)
 
+  const handleReconvert = useCallback(() => {
+    setReconvertDialog(false)
+    reconvertAll(reconvertFmt || undefined, reconvertFmt && !LOSSLESS_FORMATS.includes(reconvertFmt) ? reconvertQuality : undefined)
+  }, [reconvertFmt, reconvertQuality, reconvertAll])
+
   const allDone = convertedCount === totalCount && totalCount > 0
   const hasNonDefaultSettings = format !== 'webp' || Math.round(quality * 100) !== 85 || stripMeta || resize.w || resize.h || bgColor !== '#ffffff' || filenameTemplate !== '{name}'
 
@@ -144,9 +150,18 @@ const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, 
       </Box>
 
       {!lossless && (
-        <Box>
-          <Typography variant='caption' color='text.secondary' sx={{ mb: 0.75, display: 'block' }}>Quality — {Math.round(quality * 100)}%</Typography>
-          <Slider value={quality} min={0.1} max={1} step={0.05} onChange={(_, v) => setQuality(v)} disabled={loading} size='small' sx={{ color: 'primary.main' }} />
+        <Box sx={{ pr: 1 }}>
+          <Stack direction='row' alignItems='center' justifyContent='space-between'>
+            <Typography variant='caption' color='text.secondary' sx={{ mb: 0.75, display: 'block' }}>Quality — {Math.round(quality * 100)}%</Typography>
+            {!isPro && (
+              <Tooltip title='Max 80% on free — upgrade for 100%'>
+                <IconButton size='small' onClick={onUpgrade} sx={{ mb: 0.75, p: 0.25, color: 'text.disabled' }}>
+                  <StarOutlined sx={{ fontSize: 13 }} />
+                </IconButton>
+              </Tooltip>
+            )}
+          </Stack>
+          <Slider value={quality} min={0.1} max={isPro ? 1 : FREE_MAX_QUALITY} step={0.05} onChange={(_, v) => setQuality(v)} disabled={loading} size='small' sx={{ color: 'primary.main' }} />
         </Box>
       )}
 
@@ -186,11 +201,16 @@ const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, 
           inputProps={{ style: { fontSize: 12, padding: '6px 8px' } }}
           FormHelperTextProps={{ sx: { fontSize: 10, mx: 0 } }} />
         <Stack direction='row' gap={0.5} mt={0.75} flexWrap='wrap'>
-          {['{name}', '{n}', '{n3}', '{n4}', '{date}', '{time}', '{ext}'].map(token => (
-            <Chip key={token} label={token} size='small' variant='outlined'
-              onClick={() => setFilenameTemplate(t => t.includes(token) ? t : t + token)}
-              sx={{ fontSize: 10, height: 20, cursor: 'pointer', fontFamily: 'monospace' }} />
-          ))}
+          {['{name}', '{n}', '{n3}', '{n4}', '{date}', '{time}', '{ext}'].map(token => {
+            const proToken = !['{name}', '{ext}'].includes(token)
+            const locked = proToken && !isPro
+            return (
+              <Chip key={token} label={token} size='small' variant='outlined'
+                onClick={() => locked ? onUpgrade?.() : setFilenameTemplate(t => t.includes(token) ? t : t + token)}
+                icon={locked ? <StarOutlined style={{ fontSize: 10 }} /> : undefined}
+                sx={{ fontSize: 10, height: 20, cursor: 'pointer', fontFamily: 'monospace', opacity: locked ? 0.5 : 1 }} />
+            )
+          })}
         </Stack>
         <Typography sx={{ fontSize: 10, color: 'text.disabled', mt: 0.5 }}>
           {'{name}'} original · {'{n}'}/{'{n3}'}/{'{n4}'} number · {'{date}'} YYYYMMDD · {'{time}'} HHMMSS · {'{ext}'} format
@@ -210,16 +230,18 @@ const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, 
           }
           sx={{ m: 0, alignItems: 'flex-start', '& .MuiSwitch-root': { mt: 0.25 } }}
         />
+      {format === 'jpeg' && (
         <FormControlLabel
           control={<Switch size='small' checked={stripMeta} onChange={e => setStripMeta(e.target.checked)} />}
           label={
             <Box>
               <Typography fontSize={13}>Strip EXIF metadata</Typography>
-              <Typography fontSize={10} color='text.disabled'>Remove GPS, camera info and other embedded data</Typography>
+              <Typography fontSize={10} color='text.disabled'>Only applies when input and output are both JPEG</Typography>
             </Box>
           }
           sx={{ m: 0, alignItems: 'flex-start', '& .MuiSwitch-root': { mt: 0.25 } }}
         />
+      )}
       </Stack>
 
       <Divider />
@@ -267,7 +289,8 @@ const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, 
 
           <Button disableElevation variant='contained' size='small'
             startIcon={loading ? <CircularProgress size={13} color='inherit' /> : <BoltRounded sx={{ fontSize: 15 }} />}
-            disabled={pendingCount === 0 || loading} onClick={converter}
+            disabled={loading || pendingCount === 0}
+            onClick={converter}
             sx={{ textWrap: 'nowrap', fontSize: 12, fontWeight: 700, px: 2, '&:not(:disabled)': pendingCount > 0 && !loading ? { animation: 'pulse 1.8s ease-in-out 3' } : {} }}>
             {loading ? `Converting ${convertedCount}/${totalCount}…` : `Convert${pendingCount > 1 ? ` (${pendingCount})` : ''}`}
           </Button>
@@ -381,10 +404,7 @@ const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, 
         </DialogContent>
         <Box sx={{ px: 2.5, pb: 2, display: 'flex', gap: 1 }}>
           <Button size='small' variant='outlined' onClick={() => setReconvertDialog(false)} sx={{ flex: 1, fontSize: 12, borderRadius: 2 }}>Cancel</Button>
-          <Button size='small' variant='contained' disableElevation onClick={() => {
-            setReconvertDialog(false)
-            reconvertAll(reconvertFmt || undefined, reconvertFmt && !LOSSLESS_FORMATS.includes(reconvertFmt) ? reconvertQuality : undefined)
-          }} sx={{ flex: 1, fontSize: 12, borderRadius: 2 }}>Convert</Button>
+          <Button size='small' variant='contained' disableElevation onClick={handleReconvert} sx={{ flex: 1, fontSize: 12, borderRadius: 2 }}>Convert</Button>
         </Box>
       </Dialog>
     </Box>
@@ -404,7 +424,9 @@ BottomBar.propTypes = {
   viewMode: PropTypes.string, setViewMode: PropTypes.func.isRequired,
   bgColor: PropTypes.string, setBgColor: PropTypes.func.isRequired,
   selected: PropTypes.instanceOf(Set),
-  selectMode: PropTypes.bool
+  selectMode: PropTypes.bool,
+  isPro: PropTypes.bool,
+  onUpgrade: PropTypes.func
 }
 
 export default BottomBar
