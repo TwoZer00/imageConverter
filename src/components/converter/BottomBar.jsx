@@ -70,13 +70,14 @@ const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, 
     }
   }, [data.length, addFiles, onDragOver])
 
+  const clampDim = (v) => v ? String(Math.min(parseInt(v), 2700)) : v
   const handleResizeW = (val) => {
-    const w = val.replace(/\D/g, '')
+    const w = clampDim(val.replace(/\D/g, ''))
     if (resize.lock && w) setResize(r => ({ ...r, w, h: r._origRatio ? String(Math.round(parseInt(w) / r._origRatio)) : r.h }))
     else setResize(r => ({ ...r, w }))
   }
   const handleResizeH = (val) => {
-    const h = val.replace(/\D/g, '')
+    const h = clampDim(val.replace(/\D/g, ''))
     if (resize.lock && h) setResize(r => ({ ...r, h, w: r._origRatio ? String(Math.round(parseInt(h) * r._origRatio)) : r.w }))
     else setResize(r => ({ ...r, h }))
   }
@@ -153,7 +154,7 @@ const BottomBar = ({ files, converter, loading, inputRef, addFiles, onDragOver, 
       <Divider />
 
       <Box>
-        <Typography variant='caption' color='text.secondary' sx={{ mb: 0.75, display: 'block' }}>Resize (px, optional)</Typography>
+        <Typography variant='caption' color='text.secondary' sx={{ mb: 0.75, display: 'block' }}>Resize (px, max 2700)</Typography>
         <Stack direction='row' alignItems='center' gap={1}>
           <TextField size='small' placeholder='W' value={resize.w} onChange={e => handleResizeW(e.target.value)}
             inputProps={{ inputMode: 'numeric', style: { fontSize: 12, padding: '6px 8px' } }} sx={{ width: 72 }} />

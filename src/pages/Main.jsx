@@ -10,7 +10,7 @@ import useLocalStorage from '../hooks/useLocalStorage'
 const API_URL = `${import.meta.env.VITE_API_URL}/api/image/converter`
 const requestStateEnum = { none: 0, loading: 1, done: 2, error: 3, stillLoading: 4 }
 const MAX_SERVER_BYTES = 2 * 1024 * 1024
-const MAX_DIM = 4096
+const MAX_DIM = 2700
 
 const parseHash = () => {
   const params = new URLSearchParams(window.location.hash.slice(1))
@@ -26,6 +26,7 @@ const compressToLimit = async (file) => {
   bitmap.close()
   const needsResize = width > MAX_DIM || height > MAX_DIM
   if (!needsResize && file.size <= MAX_SERVER_BYTES) return file
+  const onlyResize = needsResize && file.size <= MAX_SERVER_BYTES
   if (needsResize) {
     const ratio = Math.min(MAX_DIM / width, MAX_DIM / height)
     width = Math.round(width * ratio); height = Math.round(height * ratio)
@@ -42,13 +43,15 @@ const compressToLimit = async (file) => {
       const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', quality))
       if (blob && blob.size <= MAX_SERVER_BYTES) {
         originalBitmap.close()
-        return new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg', lastModified: file.lastModified })
+        const result = new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg', lastModified: file.lastModified })
+        if (onlyResize) result.wasResized = true
+        originalBitmap.close()
+        return result
       }
       quality = parseFloat((quality - 0.1).toFixed(1))
     }
     scale = parseFloat((scale - 0.1).toFixed(1))
   }
-  originalBitmap.close()
   return null
 }
 
@@ -278,15 +281,19 @@ export default function Main () {
 
   const finalizeAddFiles = useCallback(async (temp, source) => {
     const compressed = await Promise.all(temp.map(async (f) => {
-      if (f.fileconverted || f.size <= MAX_SERVER_BYTES) return f
+      if (f.fileconverted) return f
       const result = await compressToLimit(f)
       if (!result) { showSnackbar(`Could not compress ${f.name} under 2MB`, 'warning'); return null }
-      result.previewUrl = f.previewUrl || URL.createObjectURL(result); result.wasCompressed = true
+      if (result === f) return f
+      result.previewUrl = f.previewUrl || URL.createObjectURL(result)
+      if (!result.wasResized) result.wasCompressed = true
       return result
     }))
     const validCompressed = compressed.filter(Boolean)
     const compressedCount = compressed.filter(f => f?.wasCompressed).length
+    const resizedCount = compressed.filter(f => f?.wasResized).length
     const heicCount = validCompressed.filter(f => f?.wasHeic).length
+    if (resizedCount > 0) showSnackbar(`${plural(resizedCount, 'file')} resized to fit within 2700px limit`, 'info')
     if (compressedCount > 0) showSnackbar(`${plural(compressedCount, 'file')} compressed to fit under 2MB`, 'info')
     if (heicCount > 0) showSnackbar(`${plural(heicCount, 'HEIC file')} converted to JPEG for compatibility`, 'info')
     track('file_added', { count: validCompressed.length, source })
